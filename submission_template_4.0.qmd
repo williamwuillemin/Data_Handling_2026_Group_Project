@@ -759,7 +759,6 @@ un_members <- memberstates$un |>
   unlist() |>
   unique()
 
-# NOTE for Oliver (from William): I only fixed small things in this chunk and the text below : "Turkey" with a capital letter, the comment on the 194 countries made clearer, and a missing space in "anyway. The". Can you check?
 # Check : the list must contain the 193 UN member states. Without unique(), Turkey would be counted twice (194). The render stops otherwise
 length(un_members)
 stopifnot(length(un_members) == 193)
@@ -1106,10 +1105,6 @@ Now only `r nrow(ilo_only)` ILO and `r nrow(wb_only)` World Bank codes are unmat
 
 ### 3.3.3 - What type of merge is appropriate (e.g., right join, left join, full join, etc.) in this case?
 
-We use a full join: 3.4.1 needs participation alone, 3.4.2 GDP alone and 3.5 both, and only the full join keeps all `r df_joins$countries[df_joins$join == "full"]` countries. 
-
-An inner join would drop `r nrow(df_ilo_merge) - df_joins$rows[df_joins$join == "inner"]` participation rows, including all `r sum(df_ilo_merge$year < min(df_wb_merge$year))` before `r min(df_wb_merge$year)`. A left join on the ILO data would drop `r fmt(nrow(df_wb_merge) - df_joins$rows[df_joins$join == "inner"])` GDP rows and bias the GDP trends.
-
 ```{r}
 # The four joins on the same keys : rows, countries, rows with both values
 df_joins <- bind_rows(
@@ -1131,6 +1126,9 @@ knitr::kable(df_joins, col.names = c("Join (x = ILO, y = World Bank)", "Rows",
 df_merged <- full_join(df_ilo_merge, df_wb_merge, by = c("iso3c", "year"))
 ```
 
+We use a full join: 3.4.1 needs participation alone, 3.4.2 GDP alone and 3.5 both, and only the full join keeps all `r df_joins$countries[df_joins$join == "full"]` countries. 
+
+An inner join would drop `r nrow(df_ilo_merge) - df_joins$rows[df_joins$join == "inner"]` participation rows, including all `r sum(df_ilo_merge$year < min(df_wb_merge$year))` before `r min(df_wb_merge$year)`. A left join on the ILO data would drop `r fmt(nrow(df_wb_merge) - df_joins$rows[df_joins$join == "inner"])` GDP rows and bias the GDP trends.
 
 ### 3.3.4 - What are the implications of your choice of merging method for your analysis?
 
