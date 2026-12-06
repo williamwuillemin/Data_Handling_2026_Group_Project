@@ -41,6 +41,13 @@ library(patchwork)    # put several ggplot graphs together (Part 3.6)
 
 ```
 
+```{=html}
+<style>
+h1 { margin-top: 6rem; }
+h2 { margin-top: 3rem; }
+h3 { margin-top: 2rem; }
+</style>
+```
 # Part 1: Importing data with R packages
 
 ## 1.1 - Female labour force participation (ILO)
@@ -1482,14 +1489,16 @@ The graph shows a U-shaped relationship between log GDP per capita and female la
 #### 3.5.1.2 - Do you expect this relationship to have changed over time, for example between 1990 and 2020?
 
 
-We'd expect the U-shaped relationship to have flattened between 1990 and 2020. Social and economic changes have raised the returns to women's work and lowered the cost of combining work and family, which encourages more women to work. Consequently, female labour force participation increases in both middle-income and high-income countries, which makes the trough of the curve shallower.
+We expect the U-shaped relationship to have flattened between 1990 and 2020. Social and economic changes have raised the returns to women's work and lowered the cost of combining work and family, which encourages more women to work. Consequently, female labour force participation increases in both middle-income and high-income countries, which makes the trough of the curve shallower.
 
 
 
 #### 3.5.1.3 - Would you expect female labour force participation in Switzerland to be higher or lower than in its neighbours (Germany, France, Italy, Austria)? Why?
 
 
-We would expect female labour force participation in Switzerland to be higher than in its neighbours. Goldin's U-shaped hypothesis places advanced economies on the rising branch of the curve, where higher GDP per capita goes with higher female participation. Since Switzerland's GDP per capita exceeds that of Germany, France, Austria, and Italy, the model predicts a higher Swiss female participation rate. Moreover, part-time work, which may be widespread among Swiss women, could also raise the participation rate without implying more hours worked.
+We expect female labour force participation in Switzerland to be higher than in its neighbours. Goldin's U-shaped hypothesis places advanced economies on the rising branch of the curve, where higher GDP per capita goes with higher female participation. 
+
+Since Switzerland's GDP per capita exceeds that of Germany, France, Austria, and Italy, the model predicts a higher Swiss female participation rate. Moreover, part-time work, which may be widespread among Swiss women, could also raise the participation rate without implying more hours worked.
 
 
 
@@ -1650,8 +1659,7 @@ ggplot(mapping = aes(x = year, y = flfp, colour = iso3c)) +
   theme(legend.position = "none")
 ```
 
-Switzerland appears to start below France, although its data before 1990 are limited to three years (1960, 1970 and 1980). It then caught up with France and Germany, ending among the highest, while Italy stayed clearly below the others throughout.
-
+Switzerland appears to start below France, although its data before 1990 is limited to three years (1960, 1970 and 1980). It later grows at a faster rate than the other countries and overtakes them, while Italy stayed significantly lower from 1960 through to 2025.
 
 
 #### 3.5.4.2 - Look at the correlation between GDP and female labour force participation for Switzerland and its neighbouring countries. Can you conclude that they followed a U-Shape historical path?
@@ -1678,7 +1686,7 @@ ggplot(df_nb, aes(x = log_gdp_pc, y = flfp, colour = iso3c)) +
   theme_minimal()
 ```
 
-In all four countries participation rises almost continuously with GDP, which matches the rising right arm of the U. However, our data only start once these countries were already wealthy, so we do not observe the falling left part, and we therefore cannot conclude that they followed a U-shaped path.
+In all four countries participation rises almost continuously with GDP, which matches the rising right arm of the U. However, our data only encompasses the years these countries were wealthier, meaning we could not observe any falling left part of the U-shape, and we cannot conclude they followed Goldwin's U-shaped theory.
 
 
 
@@ -1701,8 +1709,7 @@ p_both <- p_all +
 p_both
 ```
 
-Do data lie ? Not exactly, but depending on how we select and treat them, they can tell the story we expect. In a recent group project on Goldin's U-shape work, it looked as if the U-shape of female participation appeared after 1970. Yet, after further analysis, the pattern came from the changing country sample, not from history. Keep the same countries in every year, it shows that the sample decides what we see. Before drawing conclusions, ask who is in your data and always question your initial conclusions.
-
+Does data lie? Data doesn't lie, but depending on how we present it, it can tell a different story. In our project on Goldin's U-shape theory, the U-shape in female participation looks different with our data than with hers. The change comes from a change in the sample of countries rather than from history. When you keep the same countries in every year, the sample decides what we see. Before drawing conclusions, we must ask what datasets we use and challenge our initial conclusions
 
 
 ### 3.6.2 - Further steps
