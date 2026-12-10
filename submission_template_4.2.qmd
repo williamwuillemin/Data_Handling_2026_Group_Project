@@ -1,0 +1,1636 @@
+---
+title: "Data Handling: Group Project 2026"
+subtitle: "Women at work"
+author:
+  - name: Batteau, Elias
+  - name: Collet, Stanislav
+  - name: Lewis, Oliver
+  - name: Von Muralt, Noé
+  - name: Wuillemin, William
+date: today
+format:
+  html:
+    embed-resources: true
+    toc: true
+highlight-style: github
+---
+
+```{r setup, echo=FALSE, eval=TRUE}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE, echo = TRUE, eval = TRUE)
+```
+
+# R Setup
+
+```{r}
+# Load necessary libraries
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(Rilostat)     # ILO data (Part 1 and test in Part 2)
+library(WDI)          # World Bank data (Part 1 and test in Part 2)
+library(httr2)        # own API wrappers (Part 2)
+library(skimr)        # skim() : quick summary of a data frame (Part 3)
+library(countrycode)  # convert country codes into country names (Part 3)
+library(memberstates) # list of the UN member states (Part 3)
+
+# memberstates is not on CRAN, install it once in the console with:
+# install.packages("memberstates", repos = "https://cjyetman.r-universe.dev")
+
+
+# Working directory : setwd("C:/GitHub/Data_Handling_2026_Group_Project")
+
+
+# Common look of all graphs : defined once and added to chart as "+ project_style"
+project_style <- list(
+  theme_minimal(base_size = 12),                                      # white background and thin grey grid
+  theme(
+    panel.grid.minor = element_blank(),                               # remove the minor grid lines (less non-data ink)
+    plot.title       = element_text(face = "bold"),                   # title in bold
+    plot.subtitle    = element_text(size = 10, colour = "grey30"),    # subtitle smaller and grey
+    plot.caption     = element_text(hjust = 0, colour = "grey40"),    # caption (source) on the left, in grey
+    strip.text       = element_text(face = "bold"),                   # facet titles (years in 3.5.3) in bold
+    legend.position  = "bottom"                                       # legend under the graph, where there is one
+  )
+)
+
+```
+
+```{=html}
+<style>
+h1 { margin-top: 6rem; }
+h2 { margin-top: 3rem; }
+h3 { margin-top: 2rem; }
+</style>
+```
+
+# Part 1: Importing data with R packages
+
+## 1.1 - Female labour force participation (ILO)
+
+### 1.1.1 - Explain which indicator you've chosen, and describe it briefly in words.
+
+The ILOSTAT table of contents lists every series whose name contains "Labour force participation". The same rate is published in many versions, broken down by different characteristics. We narrow them down step by step.
+
+```{r}
+# Download the ilostat table of contents for "Labour force participation"
+toc <- get_ilostat_toc(search = "Labour force participation", quiet = TRUE)
+
+# Number of matching series
+nrow(toc)
+
+# Identification of the different datasets (oldest first)
+toc |>
+  as.data.frame() |>
+  select(id, freq, data.start, data.end, n.ref_area) |>
+  arrange(data.start) |>
+  head(10)
+```
+
+Our research question is about long-run structural change, so we need annual data. Monthly or quarterly data would add seasonality we do not need.
+
+```{r}
+# Keep only annual series ("A" = annual)
+annual <- toc |> filter(freq == "A")
+
+# Number of candidates remaining
+nrow(annual)
+
+```
+
+`r nrow(toc) - nrow(annual)` of the `r nrow(toc)` matching series are not annual and are dropped.
+
+To keep women aged 45 to 54, the series must be split by both sex and age.
+
+```{r}
+# Keep series with sex and age, oldest start year first
+candidate <- annual |>
+  filter(startsWith(id, "EAP_DWAP_SEX_AGE")) |>
+  select(id, indicator.label, data.start, data.end, n.ref_area, n.records) |>
+  arrange(data.start)
+
+
+# Clean table with the dates
+candidate |> select(id, data.start, data.end, n.ref_area) |>
+  knitr::kable(col.names = c("Series", "First year", "Last year", "Countries and regions"))
+```
+
+```{r}
+# Which candidate covers the most countries and regions? (desc() = largest first)
+candidate |>
+  select(id, n.ref_area) |>
+  arrange(desc(n.ref_area))
+```
+
+We chose the labour force participation rate by sex and age (%) with annual data. The indicator EAP_DWAP_SEX_AGE_RT_A is the only series covering the whole period of our research question (1950-2025). Using annual data also makes the merge with the annual GDP data straightforward.
+
+Our indicator measures the share of the working-age population in a given sex and age group that is economically active (employed or looking for work). 
+
+
+### 1.1.2 - Import the full series, i.e. all years available from 1950 to 2025.
+
+Since we only need women aged 45 to 54, we use the filters so that the ILO server sends only the rows we need instead of the full dataset.
+
+To filter by age, we need the exact code ILOSTAT uses for the 45 to 54 age group. We first check which age codes exist, using a small download (in our case Swiss women only) as an example.
+
+```{r}
+# Small test download: Switzerland, women only
+test <- get_ilostat(
+  id      = "EAP_DWAP_SEX_AGE_RT_A",   # our chosen dataset
+  segment = "indicator",               # the dataset is organised by indicator
+  filters = list(
+    ref_area = "CHE",                  # only Switzerland, to keep it small
+    sex      = "SEX_F"                 # only women
+  ),
+  quiet   = TRUE
+)
+
+# Show only the 10-year age bands
+test |> distinct(classif1) |> filter(startsWith(classif1, "AGE_10YRBANDS"))
+```
+
+The ILO publishes the same data in several age-groups. The 10-year bands include the group we need, with the code `AGE_10YRBANDS_Y45-54`.
+
+We can now download the full series for all countries, keeping only women aged 45 to 54 and the years 1950 to 2025.
+
+```{r}
+# Download the full series: all countries, women aged 45-54, 1950-2025
+flfp_raw <- get_ilostat(
+  id          = "EAP_DWAP_SEX_AGE_RT_A",
+  segment     = "indicator",
+  time_format = "num",                    # years as numbers, not text
+  filters     = list(
+    sex      = "SEX_F",                   # women
+    classif1 = "AGE_10YRBANDS_Y45-54",    # age group 45-54 (code checked above)
+    timefrom = 1950,                      # first year
+    timeto   = 2025                       # last year
+  ),
+  quiet = TRUE
+)
+
+# Checks
+distinct(flfp_raw, sex, classif1)   # should be one row: SEX_F, AGE_10YRBANDS_Y45-54
+range(flfp_raw$time)                # first and last year
+n_distinct(flfp_raw$ref_area)       # number of countries and regions
+```
+
+The filters worked: the data only contain women aged 45 to 54. The series covers `r min(flfp_raw$time)` to `r max(flfp_raw$time)` for `r n_distinct(flfp_raw$ref_area)` countries and territories. 
+
+## 1.2 - GDP per capita (World Bank)
+
+### 1.2.1 - Explain which indicator you've chosen, and describe it briefly in words.
+
+Two R packages give access to the World Bank API: WDI and wbstats. We use the [WDI package](https://cran.r-project.org/web/packages/WDI/index.html), which the assignment also mentions in part 2. Both packages query the same API, so they give the same data.
+
+We search for the indicators whose name contains "GDP per capita".
+
+```{r}
+# Search the World Bank indicators by name
+search_wdi <- WDIsearch(string = "GDP per capita", field = "name") |> as.data.frame()
+```
+
+The instructions set three criteria: 
+1. The same currency for all countries, so that countries are comparable
+2. An adjustment for inflation, so that years are comparable 
+3. Data going as far back in time as possible. 
+
+Criteria 1 and 2 can be read from the indicator name (constant 2015 US\$)
+
+
+```{r}
+# Flag the indicators that meet criteria (1) and (2)
+candidates_W <- search_wdi |>
+  mutate(
+    same_currency = grepl("US\\$|international \\$", name),
+    inflation_adj = grepl("constant", name, ignore.case = TRUE)
+  )
+
+# keep indicators with TRUE in both columns
+finalists <- candidates_W |>
+  filter(same_currency, inflation_adj) |>
+  filter(indicator != "NY.GDP.PCAP.PP.KD.87")   # archived: no longer served by the API
+
+```
+
+Of the `r nrow(candidates_W)` indicators found, `r sum(candidates_W$same_currency & candidates_W$inflation_adj)` meet both criteria.
+
+Finally, we filter for criterion 3. We download the remaining candidates and compare their coverage, and see how far back each one goes and how many countries it covers.
+
+```{r}
+# Download the finalist for criterion (3) 
+df_finalists <- WDI(
+  country   = "all",
+  indicator = finalists$indicator,
+# start = 1960 could be added; however, World Bank data always start in 1960
+  end       = 2025,
+  extra     = TRUE   # adds "region", used to drop aggregates like "World"
+)
+
+# compare how far back and how widely each finalist is covered
+coverage <- df_finalists |>
+  filter(region != "Aggregates") |> # keep countries only
+  pivot_longer(
+    cols      = any_of(finalists$indicator),
+    names_to  = "indicator",
+    values_to = "value"
+  ) |>
+  filter(!is.na(value)) |>
+  group_by(indicator) |>
+  summarise(
+    first_year  = min(year),           # earliest year
+    last_year   = max(year),           # latest 
+    n_countries = n_distinct(iso3c),   # number of countries
+    n_obs       = n()                  # number of country-year values
+  ) |>
+  arrange(first_year)
+
+coverage
+
+# Store the two finalists coverage
+kd  <- coverage |> filter(indicator == "NY.GDP.PCAP.KD")
+ppp <- coverage |> filter(indicator == "NY.GDP.PCAP.PP.KD")
+```
+
+We exclude NY.GDP.PCAP.PP.KD.87 because querying the World Bank API returns "indicator not found", and so it might have been deleted or archived.
+
+We keep NY.GDP.PCAP.KD because it starts in `r kd$first_year` and covers `r kd$n_countries` countries, while NY.GDP.PCAP.PP.KD (in PPP, international \$) starts only in `r ppp$first_year` and covers `r ppp$n_countries` countries. It measures the value of all final goods and services produced in a country in a year, divided by its population, in constant 2015 US dollars (adjusted for inflation).
+
+### 1.2.2 - Import the full series, i.e. all years available up to 2025. What is the oldest date available?
+
+Now that we have selected the indicator, we import the entire series from the earliest possible date.
+
+```{r}
+# Import GDP per capita (constant 2015 US$) for all countries, all years up to 2025
+df_wb <- WDI(
+  country   = "all",
+  indicator = c(gdp_pc = "NY.GDP.PCAP.KD"),
+  # start     = 1960 : the first date that is available
+  end       = 2025,
+  extra     = TRUE   # adds "region", used in Part 3 to drop aggregates like "World"
+)
+```
+
+```{r}
+# Oldest year with data
+min(df_wb$year[!is.na(df_wb$gdp_pc)])
+```
+
+The oldest date available is `r min(df_wb$year[!is.na(df_wb$gdp_pc)])`.
+
+## 1.3 - Check and store the data
+
+### 1.3.1 - Check the number of rows of your two data frames. How many are they? Print the number of rows as an answer.
+
+```{r}
+# Number of rows of each data frame
+cat("ILO data (flfp_raw):", nrow(flfp_raw), "rows\n")
+cat("World Bank data (df_wb):", nrow(df_wb), "rows\n")
+```
+
+The ILO data frame has `r nrow(flfp_raw)` rows and the World Bank data frame has `r nrow(df_wb)` rows.
+
+### 1.3.2 - Print the first 5 rows of each data frame.
+
+```{r}
+# First 5 rows of each data frame
+head(flfp_raw, 5)
+head(df_wb, 5)
+```
+
+### 1.3.3 - Store your data locally using saveRDS (the R format for R objects). This will make your next steps faster, as you don't have to load data from the API every time.
+
+```{r}
+# Create a "data" folder (if it does not exist yet)
+dir.create("data", showWarnings = FALSE)
+
+# Save both data frames in R's native format
+saveRDS(flfp_raw, "data/df_ilostat_womenparticipation.RDS")
+saveRDS(df_wb,    "data/df_WorldBank_gdp_capita.RDS")
+```
+
+# Part 2: Programming your own API functions
+
+## 2.1 - Female labour force participation (ILO)
+
+### 2.1.1 - Retrieve data using your own API wrapper. Explain in 2-3 sentences how the URL is built.
+
+The URL starts with the ILO server URL and the dataflow, which identifies the table we request (agency `ILO`, dataset `DF_EAP_DWAP_SEX_AGE_RT`, version `1.0`). 
+
+It is followed by the key, with one slot per dimension separated by dots; an empty country slot returns all countries, and our function loops over the countries, sending one request each. Finally, the query parameters `startPeriod` and `endPeriod` set the period, and `format=csvfilewithlabels` requests a CSV file that R can read directly.
+
+```{r}
+# define the function
+get_ilodata <- function(country = "", year_from = 1950, year_to = 2025){
+
+# Check the arguments before sending to server (countries = text + period with right order)
+  stopifnot(is.character(country), year_from <= year_to)
+
+# Build the URL : base URL + dataflow (agency = ILO, dataset ID = DF_EAP_DWAP_SEX_AGE_RT, version = 1.0)
+  base_url <- "https://sdmx.ilo.org/rest/data/ILO,DF_EAP_DWAP_SEX_AGE_RT,1.0/"
+
+# Empty list
+  results <- list()
+
+# Loop : repeat the request for each country of the vector and with the default "" the loop runs once and returns all countries
+  for (cty in country) {
+
+# Key Format : country . frequency . measure (empty = all) . sex . age
+    key <- paste0(cty, ".A..SEX_F.AGE_10YRBANDS_Y45-54")
+
+# query parameters: start year, end year, output format
+    final_url <- paste0(base_url,
+                        key, "?startPeriod=",
+                        year_from, "&endPeriod=",
+                        year_to, "&dimensionAtObservation=AllDimensions",       # returns a flat table (one row per observation) + CSV format
+                        "&format=csvfilewithlabels")
+    
+
+# Create the request for API (nothing is sent yet)
+    req <- request(final_url)
+
+# httr2 stops when the server answers with an error : switch off -> the answer comes back and our own check gives better error message
+    req <- req_error(req, is_error = function(resp) FALSE)
+
+# In case of issues with the server, we retry the request (and we pause at the end of each loop)
+    req <- req_retry(req, max_tries = 4,                                     
+                     is_transient = function(resp) resp_status(resp) %in% c(403, 429, 503),
+                     backoff = function(i) 5 * i)
+# wait and try again (max 4 times) + wait with a backoff (5 sec, 10 sec, 15 sec)
+
+# Send the request. If fails -> show our own error message
+    resp <- tryCatch(
+      req_perform(req),
+      error = function(e) {
+        stop("Could not reach the ILO API. ",
+             "URL: ", final_url, "\nOriginal error: ", conditionMessage(e))
+      }
+    )
+
+# if request is 200 (good) show error message
+    if (resp_status(resp) != 200){
+      stop("The request was not successful for ", cty,
+           " (HTTP ", resp_status(resp), "). URL: ", final_url,
+           "\nServer message: ", substr(resp_body_string(resp), 1, 200))
+    }
+
+# Turn the CSV into a data frame
+    df <- read.csv(text = resp_body_string(resp))
+    results[[length(results) + 1]] <- data.frame(
+      ref_area  = df$REF_AREA,                        # country code, "CHE"
+      country   = df$Reference.area,                  # country name
+      time      = df$TIME_PERIOD,                     # year
+      obs_value = df$OBS_VALUE                        # participation rate in %
+    )
+
+# Small pause to avoid block
+    Sys.sleep(1)
+  }
+
+# Stack the data frames
+  return(bind_rows(results))
+}
+```
+
+### 2.1.2 - Test your API
+
+#### 2.1.2.1 - Using a loop or a vectorized function, test your API. Apply your function to Switzerland, USA and Germany, filter the year to 2023 and check the output.
+
+We apply our function to Switzerland, the USA and Germany for the year 2023. The loop is inside our function: it sends one request per country and stacks the results with `bind_rows()`.
+
+```{r}
+countries <- c("CHE", "USA", "DEU")
+
+# The loop is inside our function (takes vector and loops over them)
+df_own <- get_ilodata(countries, year_from = 2023, year_to = 2023)
+
+df_own
+
+# Rename our value to value_api (to tell differentiate it from Rilostat's)
+df_own_short <- df_own |> select(ref_area, time, value_api = obs_value)
+```
+
+Our function returns `r nrow(df_own)` rows, one per country, all for the year 2023, and the rates lie between `r round(min(df_own$obs_value), 1)` % and `r round(max(df_own$obs_value), 1)` %, which is plausible for this age group.
+
+#### 2.1.2.2 - Then do the same using the Rilostat package. Compare the results. Are the results the same?
+
+```{r}
+df_pkg <- get_ilostat(
+  id = "EAP_DWAP_SEX_AGE_RT_A",            # same indicator as our function (A = annual)        
+  time_format = "num",                     # years as numbers, like in our function                 
+
+  filters = list(
+    ref_area = countries,                  # CHE, USA, DEU (defined in 2.1.2.1)
+    sex = "SEX_F",
+    classif1 = "AGE_10YRBANDS_Y45-54",   
+    timefrom = 2023,
+    timeto = 2023
+  ),
+  quiet = TRUE                             # no download messages in the report
+)
+
+# value_pkg = Rilostat, value_api = our function, difference = 0 means identical
+comparison <- df_pkg |>
+  select(ref_area, time, value_pkg = obs_value) |>
+  inner_join(df_own_short, by = c("ref_area", "time")) |>
+  mutate(difference = value_api - value_pkg)
+
+comparison
+```
+
+The results are the same. Our function and the Rilostat package return exactly the same participation rate in 2023 for Switzerland (`r format(comparison$value_api[comparison$ref_area == "CHE"], nsmall = 3)` %), Germany (`r format(comparison$value_api[comparison$ref_area == "DEU"], nsmall = 3)` %) and the USA (`r format(comparison$value_api[comparison$ref_area == "USA"], nsmall = 3)` %).
+
+
+## 2.2 - Bonus: GDP per capita (World Bank)
+
+### 2.2.1 - Import the data using your own API wrapper
+
+The URL starts with the base URL of the World Bank API (version 2). The country and the indicator are then given as two path segments (`/country/CHE/indicator/NY.GDP.PCAP.KD`), and the query parameters set the output format (`format=json`, otherwise the API returns XML), the period (`date=1960:2025`) and the number of rows per page (`per_page=20000`, high enough to receive all observations in one page). 
+
+The answer is a JSON list: its first element contains the metadata (for example the total number of observations) and its second element contains the observations.
+
+```{r}
+# define the function
+get_wbdata <- function(indicator = "NY.GDP.PCAP.KD", country = "all", year_from = 1960, year_to = 2025){
+
+# Check the arguments before sending to the server (same as before)
+  stopifnot(is.character(indicator), is.character(country), year_from <= year_to)
+
+# Base URL of the World Bank API
+  base_url <- "https://api.worldbank.org/v2/country/"
+
+# Empty list 
+  results <- list()
+
+# Loop : repeat the request for each country of the vector with the default "all" the loop runs once and returns all countries and regions
+  for (cty in country) {
+
+# Build the URL : base URL + country + indicator (path parameters) + query parameters
+# - format=json : otherwise the API returns XML
+# - date=START:END : the period
+# - per_page=20000 : number of rows per page, high enough to receive everything in one page
+    final_url <- paste0(base_url, cty,
+                        "/indicator/", indicator,
+                        "?format=json",
+                        "&date=", year_from, ":", year_to,
+                        "&per_page=20000")
+
+# The request
+    req <- request(final_url)
+
+# switch off automatic error so that our check gives a clearer error message (same as 1st API)
+    req <- req_error(req, is_error = function(resp) FALSE)
+
+# In case of issues (retry and backoff after error)
+    req <- req_retry(req, max_tries = 4,
+                     is_transient = function(resp) resp_status(resp) %in% c(403, 429, 503),
+                     backoff = function(i) 5 * i)
+
+# Send the request (+ error message)
+    resp <- tryCatch(
+      req_perform(req),
+      error = function(e) {
+        stop("Could not reach the World Bank API. ", "URL: ", final_url, "\nOriginal error: ", conditionMessage(e))
+      }
+    )
+
+# if request is not successful (anything other than 200 = OK)
+    if (resp_status(resp) != 200){
+      stop("The request was not successful for ", cty, " (HTTP ", resp_status(resp), "). URL: ", final_url)
+    }
+
+# Turn the JSON answer into a list :1st elem = metadata (p. + number of observations), 2nd elem = the observations
+    body <- resp_body_json(resp)
+
+# An invalid indicator returns message (for 200)
+    if (!is.null(body[[1]]$message)) {
+      stop("World Bank API error for ", cty, ": ", body[[1]]$message[[1]]$value, ". URL: ", final_url)
+    }
+    
+    meta <- body[[1]]
+    obs  <- body[[2]]
+    
+# No observations at all (no data for this country and period)
+    if (is.null(obs) || length(obs) == 0) {
+      stop("No data returned for ", cty, ". URL: ", final_url)
+    }
+    
+# Turn the list of observations into a data frame (one row per observation) + (NULL) become NA
+    df <- data.frame(
+      country   = sapply(obs, function(x) x$country$value),                       # country name
+      iso2c     = sapply(obs, function(x) x$country$id),                          # 2-letter code (also exists for regions)
+      iso3c     = sapply(obs, function(x) x$countryiso3code),                     # 3-letter code (empty for some regions)
+      year      = as.integer(sapply(obs, function(x) x$date)),                    # year
+      indicator = sapply(obs, function(x) x$indicator$id),                        # indicator code
+      value     = sapply(obs, function(x) if (is.null(x$value)) NA else x$value)  # GDP per capita
+    )
+
+# Check that we received all the observations 
+    if (nrow(df) != meta$total) {
+      warning("Received ", nrow(df), " of ", meta$total,
+              " observations for ", cty, ". Increase per_page.")
+    }
+
+# Add the data frame to the list
+    results[[length(results) + 1]] <- df
+
+# Small pause to avoid blocking
+    Sys.sleep(1)
+  }
+
+# Stack the data frames
+  return(bind_rows(results))
+}
+```
+
+### 2.2.2 - Test your API
+
+#### 2.2.2.1 - Using a loop or a vectorized function, test your API. Apply your function to Switzerland, USA and Germany, filter the year to 2023 and check the output.
+
+We apply our function to Switzerland, the USA and Germany for the year 2023. As for the ILO, the loop is inside our function: it sends one request per country and stacks the results with `bind_rows()`.
+
+```{r}
+# Same countries as earlier: the World Bank API accepts the same ISO 3-letter codes
+
+# The loop is inside our function (takes vector and loops over them)
+df_wb_own <- get_wbdata("NY.GDP.PCAP.KD", countries, year_from = 2023, year_to = 2023)
+
+df_wb_own
+```
+
+
+#### 2.2.2.2 - Then do the same using the WDI package. Are the results the same?
+
+```{r}
+# Same request with the WDI package : the three countries, year 2023
+df_wb_pkg <- WDI(
+  country = c("CH", "US", "DE"),          # WDI uses the 2-letter codes
+  indicator = "NY.GDP.PCAP.KD",           # GDP per capita, constant 2015 US$
+  start = 2023,
+  end = 2023
+)
+
+# Put both results side by side (matched by country and year) and compute the difference
+# value_pkg = WDI, value_api = our function, difference = 0 means identical
+comparison_wb <- df_wb_pkg |>
+  select(iso3c, year, value_pkg = NY.GDP.PCAP.KD) |>
+  inner_join(
+    df_wb_own |> select(iso3c, year, value_api = value),
+    by = c("iso3c", "year")
+  ) |>
+  mutate(difference = value_api - value_pkg)
+
+comparison_wb
+```
+
+The results are the same. For Switzerland (about `r format(round(comparison_wb$value_api[comparison_wb$iso3c == "CHE"]), big.mark = ",")` US\$), Germany (about `r format(round(comparison_wb$value_api[comparison_wb$iso3c == "DEU"]), big.mark = ",")` US\$) and the USA (about `r format(round(comparison_wb$value_api[comparison_wb$iso3c == "USA"]), big.mark = ",")` US\$) in 2023, our function and the WDI package return exactly the same GDP per capita.
+
+
+# Part 3: Cleaning, merging and analysing the data
+
+We use the data imported with the R packages in Part 1.
+
+```{r}
+# Import the data saved in Part 1 (Rilostat and WDI)
+df_ilo <- readRDS("data/df_ilostat_womenparticipation.RDS")
+df_wb  <- readRDS("data/df_WorldBank_gdp_capita.RDS")
+
+# Small helper for the text : write large numbers with a thousands separator (17556 -> 17,556)
+fmt <- function(x) format(x, big.mark = ",")
+```
+
+## 3.1 - First data exploration
+
+### 3.1.1 - Comment on the structure of your data frames and describe the types of variables they contain.
+
+In order to comment on the structure of the data frames, we first get a summary of the data with the `glimpse` function: 
+
+```{r}
+# Overview of each data frame : number of rows and columns, type and first values of each variable
+glimpse(df_ilo)
+glimpse(df_wb)
+```
+
+Both data frames have one row per area and year. `df_ilo` has `r fmt(nrow(df_ilo))` rows from `r min(df_ilo$time)` to `r max(df_ilo$time)`, and `df_wb` has `r fmt(nrow(df_wb))` rows from `r min(df_wb$year)` to `r max(df_wb$year)`.
+
+`df_ilo` has `r sum(sapply(df_ilo, is.numeric))` numeric and `r sum(sapply(df_ilo, is.character))` character columns, and `df_wb` has `r sum(sapply(df_wb, is.numeric))` numeric and `r sum(sapply(df_wb, is.character))` character columns. 
+
+In `df_ilo`, the numeric columns are `time` (the year) and `obs_value`, both stored as doubles, and `obs_value` is the participation rate of women aged 45 to 54 in percent. In `df_wb`, they are `year` (the year) and `gdp_pc`, and `gdp_pc` is GDP per capita in constant 2015 US dollars. 
+
+
+### 3.1.2 - Load the datasets. Briefly describe the content of each dataset according to the five key aspects described above. For aspect 3 (quality), perform two smell tests per dataset.
+
+Both datasets were loaded at the start of Part 3 with `readRDS()`.
+
+#### df_ilo
+
+**1. Definitions.** `obs_value` is the labour force participation rate, the share of women aged 45 to 54 who are either employed or looking for work. `ref_area` is the country code and `time` is the year.
+
+**2. Units.** `obs_value` is in percent, and `time` is in calendar years.
+
+**3. Quality.** We chose these two tests because they check what matters most for the later analysis. Duplicate country-years would be counted twice after the merge, and a participation rate is a percentage, so missing or out-of-range values would point to errors in the data.
+
+```{r}
+# Smell test 1: duplicate country-year rows (each country should appear only once per year)
+dup_ilo <- df_ilo |>
+  count(ref_area, time) |>
+  filter(n > 1)
+
+nrow(dup_ilo)
+
+# Smell test 2: missing values and range of the rate (a percentage must lie between 0 and 100)
+sum(is.na(df_ilo$obs_value))
+range(df_ilo$obs_value)
+```
+
+There are no duplicates and no missing or out-of-range values.
+
+**4. Unit of observation.** Each row is one country or area in one year. There are `r n_distinct(df_ilo$ref_area)` codes, but only 193 UN member states, so we investigate this further in section 3.2.1.
+
+**5. Time structure.** It is an unbalanced panel from `r min(df_ilo$time)` to `r max(df_ilo$time)`. Coverage is uneven, with far more observations in recent years than in earlier decades.
+
+#### df_wb
+
+**1. Definitions.** `gdp_pc` is the inflation-adjusted GDP per capita, the value of all final goods and services produced in a country and a year divided by its population. `iso3c` is the 3-letter country code and `year` is the year. `income` is the World Bank income group classification of a country.
+
+**2. Units.** `gdp_pc` is in constant 2015 US dollars, and `year` is in calendar years.
+
+**3. Quality.** We chose these two smell tests because they check the unit of observation and our key variable. Aggregates would be counted as extra observations, and for `gdp_pc` we must have plausible values and know how many are missing.
+
+```{r}
+# Smell test 1: using regions, we count the areas that are groups of countries, not countries
+n_groups_wb <- df_wb |>
+  distinct(country, region) |>
+  filter(is.na(region) | region == "Aggregates") |>
+  nrow()
+
+n_groups_wb
+
+# Smell test 2: our key variable gdp_pc : how many values are missing, the range of the values, and which area has the highest value
+sum(is.na(df_wb$gdp_pc))
+range(df_wb$gdp_pc, na.rm = TRUE)
+
+wb_max <- df_wb |>
+  filter(gdp_pc == max(gdp_pc, na.rm = TRUE)) |>
+  select(country, year, gdp_pc)
+
+wb_max
+```
+
+There are `r n_groups_wb` regions (non-countries), and `gdp_pc` is missing in `r fmt(sum(is.na(df_wb$gdp_pc)))` of the `r fmt(nrow(df_wb))` rows, which we will deal with in 3.2.2. Otherwise, the range and the highest value is plausible.
+
+**4. Unit of observation.** Each row is one area in one year. Of the `r n_distinct(df_wb$country)` areas, `r n_distinct(df_wb$country) - n_groups_wb` are countries or territories, and `r n_groups_wb` are groups of countries.
+
+**5. Time structure.** It is a panel from `r min(df_wb$year)` to `r max(df_wb$year)`. Every area has a row for every year (`r n_distinct(df_wb$country)` × `r n_distinct(df_wb$year)` = `r fmt(nrow(df_wb))` rows), so any missing values appear as `NA`, not as absent rows.
+
+
+## 3.2 - Data cleaning
+
+### 3.2.1 - ILO data (`df_ilo`)
+
+`ref_area` identifies the countries, so we keep it. However, there are `r n_distinct(df_ilo$ref_area)` codes and only 193 UN member states, so we investigate the extra codes. We compare our codes with the list of UN member states from the `memberstates` package, and use the `countrycode` package to add the country names.
+
+```{r}
+# memberstates$un is a list of the 5 UN regional groups : we take the codes of each group, put them together, and remove the duplicate (Turkey belongs to two groups, so it appears twice)
+un_members <- memberstates$un |>
+  lapply(function(group) group$iso3c) |>
+  unlist() |>
+  unique()
+
+# Check : the list must contain the 193 UN member states. Without unique(), Turkey would be counted twice (194). The render stops otherwise.
+length(un_members)
+stopifnot(length(un_members) == 193)
+
+# One row per code of our ILO data : number of observations, period covered and country name
+# custom_match : codes used by the ILO that countrycode does not know
+ilo_codes <- df_ilo |>
+  group_by(ref_area) |>
+  summarise(n_obs      = n(),
+            first_year = min(time),
+            last_year  = max(time)) |>
+  mutate(name = countrycode(ref_area, origin = "iso3c", destination = "country.name",
+                            custom_match = c(KOS = "Kosovo", ANT = "Netherlands Antilles")))
+
+# Codes that are not UN member states, sorted by name
+not_un <- ilo_codes |>
+  filter(!ref_area %in% un_members) |>
+  arrange(name)
+
+nrow(not_un)
+not_un |> print(n = Inf)
+
+# Does the World Bank have data for ANT ? (0 = no, it would be lost in the merge anyway)
+sum(df_wb$iso3c == "ANT")
+```
+
+`r nrow(not_un)` codes are not UN member states: 1 no longer exists (ANT), 3 are disputed or partly recognised (KOS, TWN, PSE) and the rest are territories of other countries. We only delete ANT, the one code of a country that no longer exists.
+
+The other codes are separate areas with their own data, and dropping them would remove observations without a clear reason. We keep in mind that they are not all sovereign countries when we interpret the results.
+
+```{r}
+# Manual decision, after reading the list above : ANT (Netherlands Antilles) no longer exists
+codes_to_drop <- c("ANT")
+
+df_ilo_clean <- df_ilo |> filter(!ref_area %in% codes_to_drop)
+
+# The render stops if a dropped code is still in the data
+stopifnot(!any(codes_to_drop %in% df_ilo_clean$ref_area))
+
+# Check : number of codes before and after, and number of observations removed
+n_distinct(df_ilo$ref_area)
+n_distinct(df_ilo_clean$ref_area)
+nrow(df_ilo) - nrow(df_ilo_clean)
+```
+
+We must then look at the `indicator`, `sex` and `classif1` categories to see whether they represent only one value (for `sex` it must be female and for `classif1` it must be women between the age of 45 and 54).
+
+```{r}
+# Each column should contain only one value (our indicator, women, aged 45-54)
+distinct(df_ilo, indicator)
+distinct(df_ilo, sex)
+distinct(df_ilo, classif1)
+
+# The render stops if one of these columns contains more than one value
+stopifnot(n_distinct(df_ilo$indicator) == 1,
+          n_distinct(df_ilo$sex) == 1,
+          n_distinct(df_ilo$classif1) == 1)
+```
+
+Each has one value: women, aged 45 to 54. Therefore, these columns are no longer needed.
+
+```{r}
+# Remove the columns with only one value
+df_ilo_clean <- df_ilo_clean |>
+  select(-indicator, -sex, -classif1)
+```
+
+Before deleting them, two columns tell us something about comparisons over time: `source` (the survey behind each value) and `obs_status` (a flag on some values).
+
+```{r}
+# Countries whose series combines several types of source over time
+n_mixed_sources <- df_ilo |>
+  distinct(ref_area, source_type = sub(":.*", "", source)) |>
+  count(ref_area) |>
+  filter(n > 1) |>
+  nrow()
+
+n_mixed_sources
+
+# Observations flagged "B" in obs_status : a break in the series
+n_breaks <- sum(df_ilo$obs_status == "B", na.rm = TRUE)
+
+n_breaks
+```
+
+
+`r n_mixed_sources` of the `r n_distinct(df_ilo$ref_area)` countries change the way they gather their data (e.g. from a population census to a labour force survey), and `obs_status` flags `r n_breaks` observations.
+
+Participation changes can therefore reflect changes in how the data is measured rather then underlying economic shifts. We keep all observations, because removing them would drop a large part of the data, and we keep this in mind for the trends in 3.4.
+
+Now that we have used `source` and `obs_status`, we delete them together with `note_classif`, `note_indicator` and `note_source`, which are almost entirely empty. As there are no duplicate country-years (smell test 1 in 3.1.2), `source` is not needed to tell rows apart.
+
+```{r}
+stopifnot(nrow(dup_ilo) == 0)
+
+df_ilo_clean <- df_ilo_clean |>
+  select(-source, -obs_status, -note_classif, -note_indicator, -note_source)
+```
+
+We check that the columns were deleted accurately and comment on `time` and `obs_value`.
+
+```{r}
+# Only our three variables are left, without missing values (the render stops otherwise)
+stopifnot(setequal(names(df_ilo_clean), c("ref_area", "time", "obs_value")),
+          !anyNA(df_ilo_clean))
+
+skim(df_ilo_clean)
+```
+
+We can see that `n_missing` is zero for both columns, which indicates there are no NA values (as already seen for `obs_value` in 3.1.2). `time` is numeric (years) with a minimum of `r min(df_ilo_clean$time)` and a maximum of `r max(df_ilo_clean$time)`.
+
+The mean of `time` is nearer to `r max(df_ilo_clean$time)` than `r min(df_ilo_clean$time)` because there are more datapoints the closer we get to today.
+
+```{r}
+# Summary of our variable of interest : the participation rate
+summary(df_ilo_clean$obs_value)
+```
+
+`obs_value` is the participation rate in percent. All values lie between 0 and 100, which is plausible for a percentage (see 3.1.2). The mean is below the median, so some countries with very low participation pull the average down. A maximum of exactly 100 is surprising for women aged 45 to 54, so we check it further
+
+```{r}
+# Which areas have a participation rate of exactly 100 % ?
+full_rate <- df_ilo_clean |>
+  filter(obs_value == 100)
+
+full_rate |> print(n = Inf)
+```
+
+The only area with a rate of exactly 100 % is `r paste(unique(full_rate$ref_area), collapse = ", ")`. As MSR (Montserrat) is a very small territory, this result, although improbable, is plausible, and therefore we keep it in our data.
+
+In summary, we keep only `ref_area`, `time` and `obs_value`. `ref_area` (country code) and `time` (year) identify each observation and will be used to merge with the World Bank data, and `obs_value` (participation rate in %) is our variable of interest.
+
+### 3.2.2 - World Bank data (`df_wb`)
+
+`country` identifies the areas, so we keep it. There are `r n_distinct(df_wb$country)` of them, so we must make sure we only keep countries and no groups. We use the `region` column to remove them, as they either have the region "Aggregates" or no region at all.
+
+```{r}
+df_wb_clean <- df_wb |>
+  filter(!is.na(region), region != "Aggregates")
+
+# Check : only real regions should remain (the render stops if an aggregate is left)
+count(df_wb_clean, region)
+stopifnot(!any(df_wb_clean$region == "Aggregates"))
+```
+
+The count shows that no aggregates or missing regions remain. `iso3c` can also be empty, for example for groups of countries. These cannot be matched to the ILO data, so we remove any that are left.
+
+```{r}
+df_wb_clean <- df_wb_clean |>
+  filter(iso3c != "")
+
+# The render stops if an empty or missing country code is left
+stopifnot(all(df_wb_clean$iso3c != ""), !anyNA(df_wb_clean$iso3c))
+```
+
+We can now delete the columns that are irrelevant to us. We keep `iso3c` and delete `iso2c`, because `iso3c` is the 3-letter code also used in `df_ilo`. `status` is empty in every row and `lastupdated` is the date of the last update, so both can be deleted. 
+
+We have used `region` to clean the list of countries and no longer need it. Finally, `capital`, `longitude`, `latitude` and `lending` are not relevant to our analysis. We keep `income`, as it is needed in section 3.4.2 to compare rich and poor countries.
+
+```{r}
+df_wb_clean <- df_wb_clean |>
+  select(-iso2c, -status, -lastupdated, -region,
+         -capital, -longitude, -latitude, -lending)
+
+# Only the variables we need are left (the render stops otherwise)
+stopifnot(setequal(names(df_wb_clean), c("country", "iso3c", "year", "gdp_pc", "income")))
+
+# Check that the columns were properly deleted
+skim(df_wb_clean)
+```
+
+We check that the cleaned data is complete and as expected, because missing country codes cannot be merged, and the number of areas, the years and the income groups should match what we kept.
+
+```{r}
+# Empty or missing country codes
+sum(df_wb_clean$iso3c == "")
+sum(is.na(df_wb_clean$iso3c))
+
+# Size : number of areas (all areas minus the groups found in 3.1.2) and number of rows
+n_distinct(df_wb_clean$country)
+nrow(df_wb_clean)
+
+# Type and range of year
+class(df_wb_clean$year)
+range(df_wb_clean$year)
+
+# Missing GDP values
+sum(is.na(df_wb_clean$gdp_pc))
+
+# Income groups
+count(df_wb_clean, income)
+```
+
+Most checks show no problems. The only issue is the `r fmt(sum(is.na(df_wb_clean$gdp_pc)))` NA values in `gdp_pc`, which must be understood and dealt with.
+
+```{r}
+# Missing GDP values by year
+df_wb_clean |>
+  filter(is.na(gdp_pc)) |>
+  count(year)
+
+# Countries with the most missing values
+df_wb_clean |>
+  filter(is.na(gdp_pc)) |>
+  count(country, sort = TRUE) |>
+  head(50)
+```
+
+These NA values make the panel unbalanced. By year, they are concentrated in the early decades and fall steadily towards today (except for the most recent years as all recent data has not yet been published). 
+
+By country, a few small territories have no GDP at all, and others are missing many years. A missing `gdp_pc` carries no information and cannot be used in the analysis, so we drop those rows. This leaves `r fmt(sum(!is.na(df_wb_clean$gdp_pc)))` observations.
+
+```{r}
+nrow(df_wb_clean)
+
+# Remove the rows without GDP per capita
+df_wb_clean <- df_wb_clean |>
+  filter(!is.na(gdp_pc))
+
+# Check that the NA values were taken out of the data frame (the render stops otherwise)
+sum(is.na(df_wb_clean$gdp_pc))
+stopifnot(!anyNA(df_wb_clean$gdp_pc))
+```
+
+We now move on to `gdp_pc`. As it is already in 2015 US Dollars, there is no adjustment needed. However, we also need it in logs, so we add the log of `gdp_pc` as a new variable.
+
+```{r}
+# As log(0) is undefined, we must check that no GDP value is 0 or negative (the render stops otherwise)
+any(df_wb_clean$gdp_pc <= 0)
+stopifnot(all(df_wb_clean$gdp_pc > 0))
+
+# Add the log of GDP per capita
+df_wb_clean <- df_wb_clean |>
+  mutate(log_gdp_pc = log(gdp_pc))
+```
+
+```{r}
+# Summary of our variables of interest : GDP per capita and its log
+summary(df_wb_clean$gdp_pc)
+summary(df_wb_clean$log_gdp_pc)
+```
+
+`gdp_pc` ranges from about `r fmt(round(min(df_wb_clean$gdp_pc)))` to `r fmt(round(max(df_wb_clean$gdp_pc)))` US dollars, and its mean (`r fmt(round(mean(df_wb_clean$gdp_pc)))`) is far above the median (`r fmt(round(median(df_wb_clean$gdp_pc)))`). This means a few very rich economies pull the average up. 
+
+After taking logs, the mean (`r round(mean(df_wb_clean$log_gdp_pc), 2)`) is close to the median (`r round(median(df_wb_clean$log_gdp_pc), 2)`), so the distribution is much more symmetric. There are no zero or negative values.
+
+```{r}
+# Final check of the cleaned World Bank data
+skim(df_wb_clean)
+```
+
+We keep `country` and `iso3c` to identify each area (`iso3c` is the 3-letter code also used in `df_ilo` and will be used for the merge), `year` to identify the period, `gdp_pc` and `log_gdp_pc` as our variables of interest and `income` because it is needed in section 3.4.2.
+
+We save the cleaned data, as in Part 1, so that the next sections can start from these files.
+
+```{r}
+# Save the cleaned data (R format)
+saveRDS(df_ilo_clean, "data/df_ilo_clean.RDS")
+saveRDS(df_wb_clean,  "data/df_wb_clean.RDS")
+```
+
+## 3.3 - Merge the data
+
+### 3.3.1 - Which variable(s) will you use to perform the merge?
+
+We merge on two keys together: the country code (`ref_area` in the ILO data, `iso3c` in the World Bank data) and the year (`time`, `year`). The unit of observation is the country-year in both, so the merge is one-to-one; the code alone would match every year with every year (many-to-many). We use codes because the sources spell names differently.
+
+### 3.3.2 - Are there any additional cleaning steps required before merging the datasets, if any?
+
+Yes: the keys need the same names, types and values, and must be unique.
+
+```{r}
+# Type of the year column in each dataset
+class(df_ilo_clean$time)
+class(df_wb_clean$year)
+
+# Same key names and types : rename the ILO columns, year as integer
+df_ilo_merge <- df_ilo_clean |>
+  select(iso3c = ref_area, year = time, flfp = obs_value) |>
+  mutate(year = as.integer(year))
+
+# Keep only the keys and GDP (name and income group are added after the merge)
+df_wb_merge <- df_wb_clean |>
+  select(iso3c, year, gdp_pc, log_gdp_pc)
+```
+
+`time` is `r class(df_ilo_clean$time)` and `year` `r class(df_wb_clean$year)`: we rename the ILO keys and make years integers.
+
+```{r}
+# Names for the codes that countrycode does not know
+custom_names <- c(KOS = "Kosovo", XKX = "Kosovo", CHI = "Channel Islands")
+
+# ILO codes without a match in the World Bank data
+df_ilo_merge |>
+  distinct(iso3c) |>
+  anti_join(distinct(df_wb_merge, iso3c), by = "iso3c") |>
+  mutate(name = countrycode(iso3c, "iso3c", "country.name",
+                            custom_match = custom_names))
+
+# World Bank codes without a match in the ILO data
+df_wb_merge |>
+  distinct(iso3c) |>
+  anti_join(distinct(df_ilo_merge, iso3c), by = "iso3c") |>
+  mutate(name = countrycode(iso3c, "iso3c", "country.name",
+                            custom_match = custom_names))
+```
+
+The other unmatched codes are areas covered by only one source. Only Kosovo appears under two codes (KOS, XKX), so we recode the ILO one.
+
+```{r}
+df_ilo_merge <- df_ilo_merge |>
+  mutate(iso3c = if_else(iso3c == "KOS", "XKX", iso3c))
+
+# Check : codes still without a match in each direction
+ilo_only <- df_ilo_merge |>
+  distinct(iso3c) |>
+  anti_join(distinct(df_wb_merge, iso3c), by = "iso3c")
+
+wb_only <- df_wb_merge |>
+  distinct(iso3c) |>
+  anti_join(distinct(df_ilo_merge, iso3c), by = "iso3c")
+
+nrow(ilo_only)
+nrow(wb_only)
+
+# Check : duplicated country-years in each dataset (0 = none)
+df_ilo_merge |>
+  count(iso3c, year) |>
+  filter(n > 1) |>
+  nrow()
+df_wb_merge |>
+  count(iso3c, year) |>
+  filter(n > 1) |>
+  nrow()
+```
+
+Now only `r nrow(ilo_only)` ILO and `r nrow(wb_only)` World Bank codes are unmatched. Periods: ILO `r min(df_ilo_merge$year)`–`r max(df_ilo_merge$year)`, World Bank `r min(df_wb_merge$year)`–`r max(df_wb_merge$year)`. No country-year is duplicated in either dataset.
+
+### 3.3.3 - What type of merge is appropriate (e.g., right join, left join, full join, etc.) in this case?
+
+```{r}
+# The four joins on the same keys : rows, countries, rows with both values
+df_joins <- bind_rows(
+  inner = inner_join(df_ilo_merge, df_wb_merge, by = c("iso3c", "year")),
+  left  = left_join(df_ilo_merge, df_wb_merge, by = c("iso3c", "year")),
+  right = right_join(df_ilo_merge, df_wb_merge, by = c("iso3c", "year")),
+  full  = full_join(df_ilo_merge, df_wb_merge, by = c("iso3c", "year")),
+  .id = "join"
+) |>
+  group_by(join) |>
+  summarise(rows      = n(),
+            countries = n_distinct(iso3c),
+            both      = sum(!is.na(flfp) & !is.na(gdp_pc)))
+
+knitr::kable(df_joins, col.names = c("Join (x = ILO, y = World Bank)", "Rows",
+                                     "Countries", "Rows with both values"))
+
+# Master panel : full join
+df_merged <- full_join(df_ilo_merge, df_wb_merge, by = c("iso3c", "year"))
+```
+
+We use a full join: 3.4.1 needs participation alone, 3.4.2 GDP alone and 3.5 both, and only the full join keeps all `r df_joins$countries[df_joins$join == "full"]` countries. 
+
+An inner join would drop `r nrow(df_ilo_merge) - df_joins$rows[df_joins$join == "inner"]` participation rows, including all `r sum(df_ilo_merge$year < min(df_wb_merge$year))` before `r min(df_wb_merge$year)`. A left join on the ILO data would drop `r fmt(nrow(df_wb_merge) - df_joins$rows[df_joins$join == "inner"])` GDP rows and bias the GDP trends.
+
+### 3.3.4 - What are the implications of your choice of merging method for your analysis?
+
+The full join turns the rows missing from one source into explicit `NA`s: `df_merged` has `r fmt(nrow(df_merged))` rows for `r n_distinct(df_merged$iso3c)` countries, but only `r fmt(df_joins$both[df_joins$join == "full"])` rows for `r df_joins$countries[df_joins$join == "inner"]` countries have both values. Participation trends, GDP trends and the U-shape therefore use different samples, and the `r nrow(ilo_only)` ILO-only areas, mostly territories, never enter the U-shape. 
+
+```{r}
+# Countries with both values in the years compared in 3.5.3 (stored, so that 3.5.3 can reuse it)
+n_both_by_year <- df_merged |>
+  filter(!is.na(flfp), !is.na(gdp_pc), year %in% c(1970, 1990, 2010, 2020)) |>
+  count(year)
+
+n_both_by_year
+```
+
+The panel is also unbalanced: the number of countries with both values rises from `r n_both_by_year$n[n_both_by_year$year == 1970]` in 1970 to `r n_both_by_year$n[n_both_by_year$year == 2010]` in 2010, so a change in an average can reflect which countries enter the data rather than change within countries.
+
+### 3.3.5 - Are there any steps necessary in cleaning data after the merge? Pay attention to the missing values (if any) and explain how you deal with them.
+
+After the merge, we must still check the rows, make names and income groups consistent within it as well as handle the missing values present.
+
+```{r}
+# Check : rows after the merge = ILO rows + World Bank rows - rows in both
+nrow(df_merged)
+nrow(df_ilo_merge) + nrow(df_wb_merge) - df_joins$rows[df_joins$join == "inner"]
+
+# Check : still one row per country-year (0 = no duplicates)
+df_merged |>
+  count(iso3c, year) |>
+  filter(n > 1) |>
+  nrow()
+
+# One income group per country (current World Bank group, the same every year)
+df_income <- df_wb_clean |>
+  distinct(iso3c, income)
+
+# Check : number of countries with more than one group, and the groups used
+df_income |>
+  count(iso3c) |>
+  filter(n > 1) |>
+  nrow()
+count(df_income, income)
+
+# Name of every code from one source, income group as a factor in order
+df_merged <- df_merged |>
+  left_join(df_income, by = "iso3c") |>
+  mutate(country = countrycode(iso3c, "iso3c", "country.name",
+                               custom_match = custom_names),
+         income  = factor(income, levels = c("Low income",
+                                             "Lower middle income",
+                                             "Upper middle income",
+                                             "High income")))
+
+# Check : rows unchanged, no missing name, no hidden missing value ("" or -99)
+nrow(df_merged)
+sum(is.na(df_merged$country))
+sum(df_merged == "", na.rm = TRUE)
+sum(df_merged == -99, na.rm = TRUE)
+```
+
+The row count matches, the key stays unique, names are complete and nothing is hidden as "" or -99. Each country has one current income group (four levels), used for every year; it is `NA` for the `r n_distinct(df_merged$iso3c[is.na(df_merged$income)])` areas without World Bank GDP.
+
+```{r}
+# Missing values per variable
+colSums(is.na(df_merged))
+
+# Rows with participation, GDP and both, by decade and by income group
+df_merged |>
+  mutate(decade = year %/% 10 * 10) |>
+  group_by(decade) |>
+  summarise(rows      = n(),
+            with_flfp = sum(!is.na(flfp)),
+            with_gdp  = sum(!is.na(gdp_pc)),
+            both      = sum(!is.na(flfp) & !is.na(gdp_pc)))
+df_merged |>
+  group_by(income) |>
+  summarise(countries = n_distinct(iso3c),
+            rows      = n(),
+            both      = sum(!is.na(flfp) & !is.na(gdp_pc)))
+
+# Final order of columns and rows
+df_merged <- df_merged |>
+  select(iso3c, country, year, income, flfp, gdp_pc, log_gdp_pc) |>
+  arrange(iso3c, year)
+
+# Country-years with both values, for the U-shape in 3.5
+df_both <- df_merged |>  filter(!is.na(flfp), !is.na(gdp_pc))
+
+# Overview of the final data
+glimpse(df_merged)
+
+# Save the merged data (R format)
+saveRDS(df_merged, "data/df_merged.RDS")
+```
+
+`flfp` is missing in `r fmt(sum(is.na(df_merged$flfp)))` rows without an ILO estimate, `gdp_pc` in `r sum(is.na(df_merged$gdp_pc))` rows without World Bank GDP (e.g. before `r min(df_wb_merge$year)`, territories). The missing values are not random: complete rows are rarer in early decades and poorer countries, so samples lean towards recent, richer country-years. 
+
+We therefore keep the `NA`s and do not impute, which would invent whole decades; each analysis uses and reports its complete cases. `df_merged` now has its seven final columns, and `df_both` has `r fmt(nrow(df_both))` rows.
+
+## 3.4 - Explore and visualize the data
+
+As seen in 3.3.4, the countries in the data change over time, so a trend can reflect which countries enter the data. We therefore compare each trend with a balanced panel: the countries observed in every year of one common window.
+
+```{r}
+# Number of countries with a participation rate and with GDP, per year
+coverage_years <- df_merged |>
+  group_by(year) |>
+  summarise(n_flfp = sum(!is.na(flfp)),
+            n_gdp  = sum(!is.na(gdp_pc)))
+
+# Common window for both variables (chosen from the coverage above)
+year_start <- 2000
+year_end   <- 2022
+
+# Countries with a participation rate in every year of the window
+balanced_flfp <- df_merged |>
+  filter(!is.na(flfp), year >= year_start, year <= year_end) |>
+  count(iso3c) |>
+  filter(n == year_end - year_start + 1)
+
+# Countries with GDP per capita in every year of the window
+balanced_gdp <- df_merged |>
+  filter(!is.na(gdp_pc), year >= year_start, year <= year_end) |>
+  count(iso3c) |>
+  filter(n == year_end - year_start + 1)
+
+# For comparison : balanced participation panel starting ten years earlier
+balanced_flfp_early <- df_merged |>
+  filter(!is.na(flfp), year >= year_start - 10, year <= year_end) |>
+  count(iso3c) |>
+  filter(n == year_end - year_start + 11)
+
+# Number of countries in each panel
+nrow(balanced_flfp)
+nrow(balanced_gdp)
+nrow(balanced_flfp_early)
+
+# Income groups in the balanced participation panel
+balanced_flfp_income <- df_merged |>
+  filter(iso3c %in% balanced_flfp$iso3c, year == year_end) |>
+  count(income)
+
+balanced_flfp_income
+```
+
+We use `r year_start`–`r year_end`. Participation is sparse: a balanced panel starting ten years earlier would keep only `r nrow(balanced_flfp_early)` countries, and GDP coverage falls after `r year_end` (`r coverage_years$n_gdp[coverage_years$year == max(coverage_years$year)]` countries in `r max(coverage_years$year)` against `r coverage_years$n_gdp[coverage_years$year == year_end]`). The panels keep `r nrow(balanced_flfp)` countries for participation, `r balanced_flfp_income$n[balanced_flfp_income$income %in% "High income"]` of them high income, and `r nrow(balanced_gdp)` for GDP.
+
+### 3.4.1 - Trends in female labour force participation
+
+#### 3.4.1.1 - How did female labour force participation evolve over time? Interpret the trend exactly. What should we be aware of/careful when interpreting the trend?
+
+```{r}
+# Median participation per year : all countries and balanced panel
+flfp_by_year <- bind_rows(
+  "All countries" = df_merged |>
+    filter(!is.na(flfp), year >= year_start, year <= year_end),
+  "Balanced panel" = df_merged |>
+    filter(!is.na(flfp), year >= year_start, year <= year_end,
+           iso3c %in% balanced_flfp$iso3c),
+  .id = "sample"
+) |>
+  group_by(sample, year) |>
+  summarise(countries   = n(),
+            median_flfp = median(flfp),
+            .groups = "drop")
+
+# Each line separately (used in the text)
+flfp_all      <- flfp_by_year |> filter(sample == "All countries")
+flfp_balanced <- flfp_by_year |> filter(sample == "Balanced panel")
+
+ggplot(flfp_by_year, aes(x = year, y = median_flfp, color = sample)) +
+  geom_line() +
+  geom_point() +
+  labs(title = "Labour force participation of women aged 45-54",
+       subtitle = paste("Median across countries. Balanced panel: the",
+                        nrow(balanced_flfp), "countries observed every year"),
+       x = "Year", y = "Participation rate (%)", color = "Sample",
+       caption = "Source: ILOSTAT") +
+  project_style   # common look of all graphs (defined in the R Setup)
+```
+
+Participation rose steadily: in the balanced panel, the median went from `r round(flfp_balanced$median_flfp[1], 1)` % in `r year_start` to `r round(flfp_balanced$median_flfp[nrow(flfp_balanced)], 1)` % in `r year_end` (+`r round(flfp_balanced$median_flfp[nrow(flfp_balanced)] - flfp_balanced$median_flfp[1], 1)` percentage points), with only a small dip in 2020. We use the unweighted median, as participation is left-skewed (3.2). The all-countries line is lower and noisier (+`r round(flfp_all$median_flfp[nrow(flfp_all)] - flfp_all$median_flfp[1], 1)` points), because the `r min(flfp_all$countries)` to `r max(flfp_all$countries)` reporting countries change every year. The balanced panel is mostly high income, so its trend describes rich countries. Part of the change may also come from measurement: as seen in 3.2.1, `r n_mixed_sources` countries change their type of source over time and `r n_breaks` observations are flagged as breaks in the series.
+
+
+#### 3.4.1.2 - Is this trend similar for all countries? What is your hypothesis? Confirm or reject your hypothesis using your data.
+
+Following Goldin, we expect participation to rise most in high-income countries and to stagnate or fall in low-income countries. In poor, agricultural economies, women already work on family farms and in family businesses, so participation starts high. It falls with industrialisation, because factory work for married women is stigmatised and higher household incomes make it less necessary. In rich economies, education and office jobs bring women back into work.
+
+As the balanced panel has no low-income country, we compare each country's average over the first and last ten years of the window.
+
+```{r}
+# Average participation of each country in the first and last ten years
+flfp_periods <- df_merged |>
+  filter(!is.na(flfp), !is.na(income)) |>
+  mutate(period = case_when(
+    year >= year_start & year <= year_start + 9 ~ "first",
+    year >= year_end - 9 & year <= year_end ~ "last"
+  )) |>
+  filter(!is.na(period)) |>
+  group_by(iso3c, income, period) |>
+  summarise(flfp = mean(flfp), .groups = "drop") |>
+  pivot_wider(names_from = period, values_from = flfp) |>
+  filter(!is.na(first), !is.na(last))
+
+# Median per income group (the change is computed country by country)
+flfp_by_income <- flfp_periods |>
+  group_by(income) |>
+  summarise(countries    = n(),
+            change       = median(last - first),
+            median_first = median(first),
+            median_last  = median(last))
+
+# One point per period, placed at the middle year of the period
+flfp_by_income |>
+  pivot_longer(c(median_first, median_last),
+               names_to = "period", values_to = "median_flfp") |>
+  mutate(year = if_else(period == "median_first",
+                        year_start + 4.5, year_end - 4.5)) |>
+  ggplot(aes(x = year, y = median_flfp, color = income)) +
+  geom_line() +
+  geom_point() +
+  labs(title = "Participation of women aged 45-54 by World Bank income group",
+       subtitle = paste("Median of country averages over ", year_start, "-",
+                        year_start + 9, " and ", year_end - 9, "-", year_end,
+                        " (same ", nrow(flfp_periods), " countries)", sep = ""),
+       x = "Middle year of the ten-year period",
+       y = "Participation rate (%)",
+       color = NULL, caption = "Source: ILOSTAT") +
+  project_style   # common look of all graphs (defined in the R Setup)
+```
+
+The data confirm the hypothesis: the median change rises with income, from `r round(flfp_by_income$change[1], 1)` points in the `r flfp_by_income$countries[1]` low-income countries, which start highest (`r round(flfp_by_income$median_first[1], 1)` %), to +`r round(flfp_by_income$change[2], 1)`, +`r round(flfp_by_income$change[3], 1)` and +`r round(flfp_by_income$change[4], 1)` points in lower-middle, upper-middle and high-income countries. Groups are today's classification; the `r n_distinct(df_merged$iso3c[!is.na(df_merged$flfp) & is.na(df_merged$income) & df_merged$year >= year_start])` areas without one are excluded.
+
+### 3.4.2 - Trends in GDP per capita
+
+#### 3.4.2.1 - How did GDP per capita evolve over time? What should we be aware of/careful when interpreting the trend?
+
+```{r}
+# Median GDP per capita per year : all countries and balanced panel
+gdp_by_year <- bind_rows(
+  "All countries" = df_merged |>
+    filter(!is.na(gdp_pc), year >= year_start, year <= year_end),
+  "Balanced panel" = df_merged |>
+    filter(!is.na(gdp_pc), year >= year_start, year <= year_end,
+           iso3c %in% balanced_gdp$iso3c),
+  .id = "sample"
+) |>
+  group_by(sample, year) |>
+  summarise(countries  = n(),
+            median_gdp = median(gdp_pc),
+            .groups = "drop")
+
+# Each line separately (used in the text)
+gdp_all      <- gdp_by_year |> filter(sample == "All countries")
+gdp_balanced <- gdp_by_year |> filter(sample == "Balanced panel")
+
+ggplot(gdp_by_year, aes(x = year, y = median_gdp, color = sample)) +
+  geom_line() +
+  geom_point() +
+  labs(title = "GDP per capita",
+       subtitle = paste("Median across countries. Balanced panel: the",
+                        nrow(balanced_gdp), "countries observed every year"),
+       x = "Year", y = "GDP per capita (constant 2015 US$)", color = "Sample",
+       caption = "Source: World Bank WDI") +
+  project_style   # common look of all graphs (defined in the R Setup)
+```
+
+GDP per capita grew steadily: in the balanced panel, the median rose from `r fmt(round(gdp_balanced$median_gdp[1]))` US\$ in `r year_start` to `r fmt(round(gdp_balanced$median_gdp[nrow(gdp_balanced)]))` US\$ in `r year_end` (+`r round(100 * (gdp_balanced$median_gdp[nrow(gdp_balanced)] / gdp_balanced$median_gdp[1] - 1))` %), with a fall of `r round(100 * (1 - gdp_balanced$median_gdp[gdp_balanced$year == 2020] / gdp_balanced$median_gdp[gdp_balanced$year == 2019]), 1)` % in 2020. The all-countries line, with up to `r max(gdp_all$countries) - nrow(balanced_gdp)` more countries, ends `r fmt(round(gdp_all$median_gdp[nrow(gdp_all)] - gdp_balanced$median_gdp[nrow(gdp_balanced)]))` US\$ higher, so composition matters little. We use the unweighted median because GDP is right-skewed (3.2). Constant 2015 US\$ remove inflation but not price differences between countries (not PPP), and an average says nothing about inequality within a country.
+
+#### 3.4.2.2 - Is this trend similar for rich and poor countries? Did the gap between them grow or shrink over time?
+
+```{r}
+# Median log GDP per capita per year and income group : balanced panel
+gdp_by_income <- df_merged |>
+  filter(iso3c %in% balanced_gdp$iso3c, year >= year_start, year <= year_end) |>
+  group_by(income, year) |>
+  summarise(median_log_gdp = median(log_gdp_pc), .groups = "drop")
+
+ggplot(gdp_by_income, aes(x = year, y = median_log_gdp, color = income)) +
+  geom_line() +
+  geom_point() +
+  labs(title = "GDP per capita by World Bank income group",
+       subtitle = paste("Median across the", nrow(balanced_gdp),
+                        "countries of the balanced panel"),
+       x = "Year", y = "Log of GDP per capita (constant 2015 US$)",
+       color = NULL, caption = "Source: World Bank WDI") +
+  project_style   # common look of all graphs (defined in the R Setup)
+```
+
+```{r}
+# Robustness : rich and poor defined by GDP in year_start (top/bottom quarter)
+gdp_start <- df_merged |>
+  filter(iso3c %in% balanced_gdp$iso3c, year == year_start)
+quarters <- quantile(gdp_start$gdp_pc, c(0.25, 0.75))
+
+groups_start <- gdp_start |>
+  mutate(rich_poor = case_when(gdp_pc <= quarters[1] ~ "poor",
+                               gdp_pc >= quarters[2] ~ "rich")) |>
+  filter(!is.na(rich_poor)) |>
+  select(iso3c, rich_poor)
+
+# Median GDP of the rich and poor groups, gap in US$ and ratio
+gdp_gap <- bind_rows(
+  "Income group (World Bank, today)" = df_merged |>
+    filter(iso3c %in% balanced_gdp$iso3c,
+           income %in% c("Low income", "High income")) |>
+    mutate(rich_poor = if_else(income == "High income", "rich", "poor")),
+  "Quarter of GDP in first year" = df_merged |>
+    inner_join(groups_start, by = "iso3c"),
+  .id = "definition"
+) |>
+  filter(year %in% c(year_start, year_end)) |>
+  group_by(definition, year, rich_poor) |>
+  summarise(median_gdp = median(gdp_pc), .groups = "drop") |>
+  pivot_wider(names_from = rich_poor, values_from = median_gdp) |>
+  mutate(difference = rich - poor,
+         ratio      = rich / poor)
+
+# Each definition separately, first year then last year (used in the text)
+gap_wb       <- gdp_gap |> filter(definition != "Quarter of GDP in first year")
+gap_quarters <- gdp_gap |> filter(definition == "Quarter of GDP in first year")
+
+gdp_gap |>
+  mutate(poor       = fmt(round(poor)),
+         rich       = fmt(round(rich)),
+         difference = fmt(round(difference)),
+         ratio      = round(ratio, 1)) |>
+  knitr::kable(col.names = c("Rich and poor defined by", "Year",
+                             "Poor (US\\$)", "Rich (US\\$)",
+                             "Difference (US\\$)", "Ratio rich / poor"))
+```
+
+The trend is similar in direction but not in speed: all groups grew, the poorest fastest (+`r round(100 * (gap_wb$poor[2] / gap_wb$poor[1] - 1))` % for the median low-income country against +`r round(100 * (gap_wb$rich[2] / gap_wb$rich[1] - 1))` % for high income). On a log axis the vertical distance between two lines is a ratio, so the narrowing distance between the low- and high-income lines means a shrinking relative gap. The ratio fell from `r format(round(gap_wb$ratio[1], 1), nsmall = 1)` to `r format(round(gap_wb$ratio[2], 1), nsmall = 1)`, but the absolute gap grew from `r fmt(round(gap_wb$difference[1]))` to `r fmt(round(gap_wb$difference[2]))` US\$, since a faster growth rate on a much lower income adds fewer dollars. 
+
+Income groups use today's classification, which already reflects past growth, so we also define rich and poor as the top and bottom quarter of GDP in `r year_start` (`r sum(groups_start$rich_poor == "rich")` countries each): the ratio still falls, from `r format(round(gap_quarters$ratio[1], 1), nsmall = 1)` to `r format(round(gap_quarters$ratio[2], 1), nsmall = 1)`.
+
+
+
+## 3.5 - Goldin's U-Shape theory
+
+
+### 3.5.1 - Theoretical considerations
+
+
+#### 3.5.1.1 - As shown in Figure 1, Claudia Goldin shows a U-shaped correlation between GDP per capita and female labour force participation. Comment on the graph and the expected correlation.
+
+
+The graph shows a U-shaped relationship between log GDP per capita and female labour force participation, captured by a quadratic fit with a minimum at middle-income levels. The expected correlation is therefore non-linear and depends on the stage of development: negative at low income levels, approximately zero at the turning point, and positive at higher income levels.
+
+
+
+#### 3.5.1.2 - Do you expect this relationship to have changed over time, for example between 1990 and 2020?
+
+
+We expect the U-shaped relationship to have flattened between 1990 and 2020. Social and economic changes have raised the returns to women's work and lowered the cost of combining work and family, which encourages more women to work. Consequently, female labour force participation increases in both middle-income and high-income countries, which makes the trough of the curve shallower.
+
+
+
+#### 3.5.1.3 - Would you expect female labour force participation in Switzerland to be higher or lower than in its neighbours (Germany, France, Italy, Austria)? Why?
+
+
+We expect female labour force participation in Switzerland to be higher than in its neighbours. Goldin's U-shaped hypothesis places advanced economies on the rising branch of the curve, where higher GDP per capita goes with higher female participation. 
+
+Since Switzerland's GDP per capita exceeds that of Germany, France, Austria, and Italy, the model predicts a higher Swiss female participation rate. Moreover, part-time work, which may be widespread among Swiss women, could also raise the participation rate without implying more hours worked.
+
+
+
+### 3.5.2 - Reproducing Goldin's graph
+
+
+#### 3.5.2.1 - Explore the correlation with your data by reproducing Goldin's graph (Figure 1) with our data.
+
+
+```{r}
+# Keep only rows with both values (the full join leaves NAs)
+# We use 1985 for the GDP per capita and 1980 for the female labour participation rate as in Goldin's graph
+df_goldin <- df_merged |>
+  filter(year == 1980, !is.na(flfp)) |>
+  select(iso3c, flfp) |>
+  inner_join(df_merged |>
+               filter(year == 1985, !is.na(log_gdp_pc)) |>
+               select(iso3c, log_gdp_pc),
+             by = "iso3c")
+# Country codes next to the points, as in Goldin's figure (check_overlap hides the labels that would overlap)
+ggplot(df_goldin, aes(x = log_gdp_pc, y = flfp)) +
+  geom_point(alpha = 0.7) +
+  geom_text(aes(label = iso3c), size = 2.5, vjust = -0.8, check_overlap = TRUE) +
+  geom_smooth(method = "lm", formula = y ~ x + I(x^2), se = FALSE) +
+  labs(
+    x = "Log GDP per capita (constant 2015 US$)",
+    y = "Female labour force participation, ages 45–54 (%)",
+    title = "Female labour force participation (1980) and GDP per capita (1985)",
+    caption = paste0("n = ", nrow(df_goldin), " countries. Source: ILOSTAT, World Bank WDI")
+  ) +
+  project_style   # common look of all graphs (defined in the R Setup)
+```
+
+
+#### 3.5.2.2 - Compare your graph with Goldin's: what differs between our data and hers? Give a final statement about your results.
+
+
+Our graph differs from Goldin's in four ways:
+
+- Goldin's GDP comes from Summers and Heston, which accounts for price differences between countries (purchasing power parity). Ours is in constant 2015 US dollars at exchange rates, which makes poor countries look even poorer, so the x axes are not comparable.
+- Our participation rates come from ILOSTAT, hers from the United Nations (WISTAT).
+- Our sample covers women aged 45 to 54 instead of 45 to 59.
+- Goldin excluded centrally planned economies, the Middle East (except Israel) and countries with inconsistent labour force data. We only dropped groups of countries and areas that no longer exist.
+
+Unlike Goldin, we do not find a U-shape: our fitted curve rises almost linearly with GDP and shows large scatter. This is not consistent with her results, but it likely reflects the differences listed above.
+
+
+#### 3.5.2.3 - Like Goldin, we will use log of GDP as the main variable. Explain why.
+
+
+Gdp per capita is strongly right-skewed so most poor countries would be squeezed into one corner of the plot. We use log of gdp because it spreads the points out and makes the relationship closer to a smooth quadratic.
+
+
+
+### 3.5.3 - Change over time: look at the same correlation over time using a graph. Briefly comment.
+
+
+```{r}
+# We look at the correlation over the years 1970, 1990, 2010 and 2020.
+years <- c(1970, 1990, 2010, 2020)
+
+df_years <- df_merged |>
+  filter(year %in% years) |>
+  drop_na(flfp, log_gdp_pc)
+
+# Graph function: facet labels such as "1970 (n = 32)", so the sample size is visible in every panel
+plot_u <- function(data, title) {
+  year_labels <- data |>
+    count(year) |>
+    mutate(label = paste0(year, " (n = ", n, ")")) |>
+    with(setNames(label, year))
+
+  ggplot(data, aes(x = log_gdp_pc, y = flfp)) +
+    geom_point(alpha = 0.6) +
+    geom_smooth(method = "lm", formula = y ~ x + I(x^2), se = FALSE) +
+    facet_wrap(~ year, labeller = labeller(year = year_labels)) +
+    labs(
+      x = "Log GDP per capita (constant 2015 US$)",
+      y = "Female labour force participation (%)",
+      title = title
+    ) +
+    project_style   # common look of all graphs (defined in the R Setup)
+}
+
+# Store the two graphs, so that 3.6.1 can reuse them without drawing them again
+p_all <- plot_u(
+  df_years,
+  paste0("All available countries: the sample grows from ",
+         first(n_both_by_year$n), " to ", last(n_both_by_year$n), " countries")
+)
+
+p_all
+```
+
+The U-shaped curve seems to appear in 1990. We need to check the comparability between each year.
+
+
+```{r}
+# Countries with both values in all four years
+balanced <- df_years |>
+  group_by(iso3c) |>
+  filter(n_distinct(year) == length(years)) |>
+  ungroup()
+
+n_distinct(balanced$iso3c)
+
+# Compare matching countries visually
+p_balanced <- plot_u(
+  balanced,
+  paste0("Same ", n_distinct(balanced$iso3c), " countries in every year")
+)
+
+p_balanced
+```
+
+After further analysis, a U appears from 1990, but its left arm rests on very few poor countries, and the sample grows from `r first(n_both_by_year$n)` to `r last(n_both_by_year$n)` countries. The `r n_distinct(balanced$iso3c)` countries present in all four years include `r n_distinct(balanced$iso3c[balanced$income %in% "Low income"])` low-income countries, so they only show the rising arm. We therefore cannot conclude that the relationship changed over time, only that the changing sample prevents a reliable comparison.
+
+
+### 3.5.4 - Female labour force participation in Switzerland
+
+
+#### 3.5.4.1 - Look at female labour force participation in Switzerland over time and compare it to its neighbour countries. What do you notice?
+
+
+```{r}
+neighbours <- c("CHE", "DEU", "FRA", "ITA")
+
+df_nb <- df_both |>
+  filter(iso3c %in% neighbours) |>
+  arrange(iso3c, year)
+
+# Same data with every year from the first to the last : a year without data becomes NA, so the solid line stops there
+df_nb_full <- df_nb |>
+  select(iso3c, year, flfp) |>
+  complete(iso3c, year = full_seq(year, 1))
+
+# Last observation of each country, used to label the lines directly (no legend needed)
+labels_end <- df_nb |>
+  group_by(iso3c) |>
+  slice_max(year, n = 1) |>
+  ungroup()
+
+# Participation over time : dashed line across the years without data, solid line between consecutive years, one point per observation
+ggplot(mapping = aes(x = year, y = flfp, colour = iso3c)) +
+  geom_line(data = df_nb, linetype = "dashed") +
+  geom_line(data = df_nb_full) +
+  geom_point(data = df_nb, size = 0.8) +
+  geom_text(data = labels_end, aes(label = iso3c), hjust = -0.3) +
+  scale_x_continuous(expand = expansion(mult = c(0.02, 0.08))) +
+  coord_cartesian(xlim = c(1980, NA)) +   # zoom on 1980 onwards, without deleting data
+  labs(x = NULL, y = "Female labour force participation (%)",
+       title = "Female labour force participation in Switzerland and its neighbours",
+       caption = "Dashed line: no data for the years in between. Source: ILOSTAT") +
+  project_style +   # common look of all graphs (defined in the R Setup)
+  theme(legend.position = "none")
+```
+
+We decided to focus on Germany, France and Italy from 1980 to 2024 as the data before are limited to `r paste(df_nb$year[df_nb$iso3c == "CHE" & df_nb$year < 1990], collapse = ", ")`. In our graph, Switzerland grows faster than the other countries and overtakes them, while Italy stays clearly lower from `r min(df_nb$year[df_nb$iso3c == "ITA"])` to `r max(df_nb$year[df_nb$iso3c == "ITA"])`.
+
+#### 3.5.4.2 - Look at the correlation between GDP and female labour force participation for Switzerland and its neighbouring countries. Can you conclude that they followed a U-Shape historical path?
+
+
+```{r}
+# First and last year of each country, to show the direction of the path
+ends <- df_nb |>
+  group_by(iso3c) |>
+  filter(year %in% range(year)) |>
+  ungroup()
+
+# Path against GDP: do they follow a U?
+ggplot(df_nb, aes(x = log_gdp_pc, y = flfp, colour = iso3c)) +
+  geom_path() +
+  geom_point(data = ends) +
+  geom_text(data = ends, aes(label = year), vjust = -0.8, size = 3, show.legend = FALSE) +
+  labs(
+    x = "Log GDP per capita (constant 2015 US$)",
+    y = "Female labour force participation (%)",
+    colour = "Country",
+    title = "Female Labour Participation evolution with GDP in all four countries"
+  ) +
+  project_style   # common look of all graphs (defined in the R Setup)
+```
+
+In all four countries participation rises almost continuously with GDP, which matches the rising right arm of the U. However, our data only encompasses the years these countries were wealthier, meaning we could not observe any falling left part of the U-shape, and we cannot conclude they followed Goldin's U-shaped theory.
+
+
+
+## 3.6 - Wrap up
+
+
+### 3.6.1 - Your data story (bonus reflection, not graded)
+
+
+```{r}
+p_both <- p_all +
+  geom_point(data = balanced, colour = "#D55E00", alpha = 0.8) +
+  geom_smooth(data = balanced, method = "lm", formula = y ~ x + I(x^2),
+              se = FALSE, colour = "#D55E00") +
+  labs(
+    title = "The curve depends on which countries are in the sample",
+    caption = "Black dots and blue curve: all available countries. Orange: the same countries in every year."
+  )
+
+p_both
+```
+
+Does data lie? Data doesn't lie, but depending on how we present it, it can tell a different story. In our project on Goldin's U-shape theory, the U-shape in female participation looks different with our data than with hers. The change comes from a change in the sample of countries rather than from history. When you keep the same countries in every year, the sample decides what we see. Before drawing conclusions, we must ask what datasets we use and challenge our initial conclusions.
+
+
+### 3.6.2 - Further steps
+
+We propose conducting panel regressions with country fixed effects to test the U within countries over time. Since researchers find that results depend on the GDP source, we should check robustness using Penn World Table GDP. Finally, focusing on specific sectors like agriculture could test the structural change mechanism.
