@@ -24,7 +24,7 @@ highlight-style: github
 knitr::opts_chunk$set(message = FALSE, warning = FALSE, echo = TRUE, eval = TRUE)
 ```
 
-# R Setup 
+# R Setup  
 
 ```{r}
 # Load necessary libraries
