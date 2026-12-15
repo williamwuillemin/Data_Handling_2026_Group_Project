@@ -235,7 +235,7 @@ The filters worked: the data only contain women aged 45 to 54. The series covers
 ## 1.2 - GDP per capita (World Bank)
 
 ### 1.2.1 - Explain which indicator you've chosen, and describe it briefly in words.
-
+ 
 Two R packages give access to the World Bank API: WDI and wbstats. We use the [WDI package](https://cran.r-project.org/web/packages/WDI/index.html), which the assignment also mentions in part 2. Both packages query the same API, so they give the same data.
 
 We search for the indicators whose name contains "GDP per capita".
@@ -246,11 +246,12 @@ search_wdi <- WDIsearch(string = "GDP per capita", field = "name") |> as.data.fr
 ```
 
 The instructions set three criteria: 
+
 1. The same currency for all countries, so that countries are comparable
 2. An adjustment for inflation, so that years are comparable 
 3. Data going as far back in time as possible. 
 
-Criteria 1 and 2 can be read from the indicator name (constant 2015 US\$)
+Criteria 1 and 2 can be read from the indicator name (constant 2015 US\$).
 
 
 ```{r}
@@ -307,7 +308,7 @@ kd  <- coverage |> filter(indicator == "NY.GDP.PCAP.KD")
 ppp <- coverage |> filter(indicator == "NY.GDP.PCAP.PP.KD")
 ```
 
-We exclude NY.GDP.PCAP.PP.KD.87 because querying the World Bank API returns "indicator not found", and so it might have been deleted or archived.
+We exclude NY.GDP.PCAP.PP.KD.87 because querying the World Bank API returns "indicator not found".
 
 We keep NY.GDP.PCAP.KD because it starts in `r kd$first_year` and covers `r kd$n_countries` countries, while NY.GDP.PCAP.PP.KD (in PPP, international \$) starts only in `r ppp$first_year` and covers `r ppp$n_countries` countries. It measures the value of all final goods and services produced in a country in a year, divided by its population, in constant 2015 US dollars (adjusted for inflation).
 
@@ -732,7 +733,7 @@ wb_max <- df_wb |>
 wb_max
 ```
 
-There are `r n_groups_wb` regions (non-countries), and `gdp_pc` is missing in `r fmt(sum(is.na(df_wb$gdp_pc)))` of the `r fmt(nrow(df_wb))` rows, which we will deal with in 3.2.2. Otherwise, the range and the highest value is plausible.
+There are `r n_groups_wb` regions (non-countries), and `gdp_pc` is missing in `r fmt(sum(is.na(df_wb$gdp_pc)))` of the `r fmt(nrow(df_wb))` rows, which we will deal with in 3.2.2. Otherwise, the range and the highest value are plausible.
 
 **4. Unit of observation.** Each row is one area in one year. Of the `r n_distinct(df_wb$country)` areas, `r n_distinct(df_wb$country) - n_groups_wb` are countries or territories, and `r n_groups_wb` are groups of countries.
 
@@ -840,7 +841,7 @@ n_breaks
 
 `r n_mixed_sources` of the `r n_distinct(df_ilo$ref_area)` countries change the way they gather their data (e.g. from a population census to a labour force survey), and `obs_status` flags `r n_breaks` observations.
 
-Participation changes can therefore reflect changes in how the data is measured rather then underlying economic shifts. We keep all observations, because removing them would drop a large part of the data, and we keep this in mind for the trends in 3.4.
+Participation changes can therefore reflect changes in how the data is measured rather than underlying economic shifts. We keep all observations, because removing them would drop a large part of the data, and we keep this in mind for the trends in 3.4.
 
 Now that we have used `source` and `obs_status`, we delete them together with `note_classif`, `note_indicator` and `note_source`, which are almost entirely empty. As there are no duplicate country-years (smell test 1 in 3.1.2), `source` is not needed to tell rows apart.
 
@@ -870,7 +871,7 @@ The mean of `time` is nearer to `r max(df_ilo_clean$time)` than `r min(df_ilo_cl
 summary(df_ilo_clean$obs_value)
 ```
 
-`obs_value` is the participation rate in percent. All values lie between 0 and 100, which is plausible for a percentage (see 3.1.2). The mean is below the median, so some countries with very low participation pull the average down. A maximum of exactly 100 is surprising for women aged 45 to 54, so we check it further
+`obs_value` is the participation rate in percent. All values lie between 0 and 100, which is plausible for a percentage (see 3.1.2). The mean is below the median, so some countries with very low participation pull the average down. A maximum of exactly 100 is surprising for women aged 45 to 54, so we check it further.
 
 ```{r}
 # Which areas have a participation rate of exactly 100 % ?
@@ -1550,7 +1551,7 @@ Unlike Goldin, we do not find a U-shape: our fitted curve rises almost linearly 
 #### 3.5.2.3 - Like Goldin, we will use log of GDP as the main variable. Explain why.
 
 
-Gdp per capita is strongly right-skewed so most poor countries would be squeezed into one corner of the plot. We use log of gdp because it spreads the points out and makes the relationship closer to a smooth quadratic.
+GDP per capita is strongly right-skewed so most poor countries would be squeezed into one corner of the plot. We use log of GDP because it spreads the points out and makes the relationship closer to a smooth quadratic.
 
 
 
@@ -1590,7 +1591,7 @@ plot_u <- function(data, title, subtitle = NULL) {   # subtitle = NULL : optiona
 # Store the graph in an object, then print it
 p_all <- plot_u(
   df_years,
-  title    = "The U-shape appears as the sample grows",
+  title    = "The shape of the U-shape changes as the sample grows",
   subtitle = paste0("Participation of women aged 45-54 against GDP per capita\n",   # "\n" starts a new line
                     "All available countries: ", first(n_both_by_year$n), " in 1970, ",
                     last(n_both_by_year$n), " in 2020")
