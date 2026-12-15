@@ -7,16 +7,16 @@ author:
   - name: Oliver Lewis
   - name: Noé Von Muralt
   - name: William Wuillemin
-date: today                      # the day the HTML is rendered (render it on the day of submission)
-date-format: "D MMMM YYYY"       # shown like "16 December 2026"
-published-title: "Submitted"     # heading above the date (default: "Published")
+date: today                      
+date-format: "D MMMM YYYY"       
+published-title: "Submitted"     
 format:
   html:
     embed-resources: true
     toc: true
-    df-print: paged          # data frames printed as small tables, 10 rows per page
-    code-overflow: wrap      # long code lines continue on the next line instead of scrolling sideways
-    fig-align: center        # graphs centred on the page
+    df-print: paged          
+    code-overflow: wrap      
+    fig-align: center        
 highlight-style: github
 ---
 
@@ -45,49 +45,46 @@ library(memberstates) # list of the UN member states (Part 3)
 # Working directory : setwd("C:/GitHub/Data_Handling_2026_Group_Project")
 
 
-# Common look of all graphs : defined once and added to chart as "+ project_style"
+# Common look of all graphs 
 project_style <- list(
   theme_minimal(base_size = 12),                                      # white background and thin grey grid
   theme(
-    panel.grid.minor = element_blank(),                               # remove the minor grid lines (less non-data ink)
-    panel.grid.major = element_line(colour = "grey92", linewidth = 0.3),   # thin, light grid lines (vertical ones kept for the scatter plots)
+    panel.grid.minor = element_blank(),                               # remove the minor grid 
+    panel.grid.major = element_line(colour = "grey92", linewidth = 0.3),   
     plot.title       = element_text(face = "bold"),                   # title in bold
     plot.subtitle    = element_text(size = 10, colour = "grey30"),    # subtitle smaller and grey
-    plot.caption     = element_text(hjust = 0, colour = "grey40"),    # caption (source) on the left, in grey
-    strip.text       = element_text(face = "bold"),                   # facet titles (years in 3.5.3) in bold
-    legend.position  = "bottom"                                       # legend under the graph, where there is one
+    plot.caption     = element_text(hjust = 0, colour = "grey40"),    # Source on the left
+    strip.text       = element_text(face = "bold"),                   # bold facet titles 3.5.3 
+    legend.position  = "bottom"                                       # legend under the graph
   )
 )
 
-# Colours of all graphs (GitHub palette) : changing a value here changes every graph
-col_main   <- "#0969da"   # GitHub blue : what the reader should look at (balanced panel, fitted curve, Switzerland)
-col_second <- "#bc4c00"   # GitHub orange : a second group to contrast (3.6.1)
-col_grey   <- "grey60"    # grey : the context (all countries, the other neighbours, the points)
+# Colours of all graphs changing a value here changes every graph
+col_main   <- "#0969da"   
+col_second <- "#bc4c00"   
+col_grey   <- "grey60"    
 
-# Named vectors : each name is a group in the data, each value its colour (used with scale_colour_manual)
-col_samples   <- c("All countries" = col_grey, "Balanced panel" = col_main)          # 3.4.1.1 and 3.4.2.1
-col_countries <- c(CHE = col_main,      # 3.5.4 : one colour per country, Switzerland in the main blue
-                   FRA = "#1a7f37",     # GitHub green
-                   DEU = col_second,    # GitHub orange
-                   ITA = "#8250df")     # GitHub purple
+# Named vectors : each name is a group in the data, each value its colour 
+col_samples   <- c("All countries" = col_grey, "Balanced panel" = col_main)          
+col_countries <- c(CHE = col_main,      
+                   FRA = "#1a7f37",     
+                   DEU = col_second,    
+                   ITA = "#8250df")     
 
-# Income groups are ordered, so they get ordered colours : light blue (low income) to dark blue (high income)
-# Room for the labels written to the right of the lines (3.4) : they may go outside the plot area, into a wider right margin
+# Room for the labels written to the right of the lines 
 labels_room <- list(
-  coord_cartesian(clip = "off"),                    # "off" : text may be drawn outside the plot area
-  theme(plot.margin = margin(5.5, 130, 5.5, 5.5))   # margins in points (top, right, bottom, left) : 130 on the right for the labels
+  coord_cartesian(clip = "off"),                    # text drawn outside of plot
+  theme(plot.margin = margin(5.5, 130, 5.5, 5.5))   # margins place
 )
 
-# Spread the labels so they never overlap (3.4.1.2 and 3.5.4.1) : y = the values where the labels would be written,
-# gap = the smallest distance between two labels. From the highest to the lowest value, a label that is too close
-# to the one above it is moved down. Returns the new positions, in the original order of the rows.
+# Spread the labels so they never overlap 
 spread_labels <- function(y, gap) {
-  ord <- order(y, decreasing = TRUE)   # row numbers, from the highest to the lowest value
-  pos <- y[ord]                        # the values in that order
-  for (i in seq_along(pos)[-1]) {      # [-1] : start from the second label, the first one stays at its line
+  ord <- order(y, decreasing = TRUE)   
+  pos <- y[ord]                        
+  for (i in seq_along(pos)[-1]) {      
     pos[i] <- min(pos[i], pos[i - 1] - gap)
   }
-  y[ord] <- pos                        # put the new positions back in the original order
+  y[ord] <- pos                        
   y
 }
 
@@ -194,7 +191,7 @@ To filter by age, we need the exact code ILOSTAT uses for the 45 to 54 age group
 # Small test download: Switzerland, women only
 test <- get_ilostat(
   id      = "EAP_DWAP_SEX_AGE_RT_A",   # our chosen dataset
-  segment = "indicator",               # the dataset is organised by indicator
+  segment = "indicator",               
   filters = list(
     ref_area = "CHE",                  # only Switzerland, to keep it small
     sex      = "SEX_F"                 # only women
