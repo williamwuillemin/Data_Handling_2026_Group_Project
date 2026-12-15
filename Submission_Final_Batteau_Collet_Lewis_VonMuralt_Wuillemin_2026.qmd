@@ -235,7 +235,7 @@ The filters worked: the data only contain women aged 45 to 54. The series covers
 ## 1.2 - GDP per capita (World Bank)
 
 ### 1.2.1 - Explain which indicator you've chosen, and describe it briefly in words.
-
+ 
 Two R packages give access to the World Bank API: WDI and wbstats. We use the [WDI package](https://cran.r-project.org/web/packages/WDI/index.html), which the assignment also mentions in part 2. Both packages query the same API, so they give the same data.
 
 We search for the indicators whose name contains "GDP per capita".
